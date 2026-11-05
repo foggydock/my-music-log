@@ -498,23 +498,17 @@ async function askGemini(rawTitle, author){
 - チャンネル名: ${author || "(不明)"}
 
 ここから、実際の「曲名」と「アーティスト名」を特定してください（"Official Video"や"(Lyrics)"などの余計な語は曲名から除く。チャンネルが「○○ - Topic」ならその○○がアーティスト）。
-さらに、その曲の背景・成り立ち（発表年、収録アルバム、制作の経緯、テーマ、エピソードなど分かる範囲）を日本語で200〜300字程度で書いてください。
-確実に分からない部分は無理に断定せず、「〜と思われる」等の表現にするか省いてください。歌詞は書かないでください。`;
+さらに、その曲の背景・成り立ちを日本語で200字程度で書いてください。
+- Google検索で確認できた事実だけを書く（発表年、収録アルバム、タイアップ、制作の経緯など）。
+- 確認できなかったことは書かない。推測や「〜と思われる」で埋めない。何も確認できなければ background は空文字にする。
+- 曲の印象や歌詞の解釈などの感想は書かない。歌詞も書かない。
+- 同じ歌手の別の曲の情報を混ぜない（この曲そのものの情報だけ）。
+次のJSONだけを返してください（前後に説明文や\`\`\`は付けない）:
+{"songTitle":"曲名","artist":"アーティスト名","background":"背景"}`;
   const body = {
     contents:[{ parts:[{ text:prompt }] }],
-    generationConfig:{
-      temperature:0.4,
-      responseMimeType:"application/json",
-      responseSchema:{
-        type:"OBJECT",
-        properties:{
-          songTitle:{type:"STRING"},
-          artist:{type:"STRING"},
-          background:{type:"STRING"}
-        },
-        required:["songTitle","artist","background"]
-      }
-    }
+    tools:[{ google_search:{} }], // 検索で裏づけを取らせる（検索を使うときはJSON形式の指定は併用できない）
+    generationConfig:{ temperature:0.2 }
   };
   const r = await fetch(ep,{ method:"POST", headers:{"Content-Type":"application/json","x-goog-api-key":key}, body:JSON.stringify(body) });
   if(!r.ok){
@@ -525,7 +519,10 @@ async function askGemini(rawTitle, author){
   const j = await r.json();
   const txt = j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts && j.candidates[0].content.parts[0] && j.candidates[0].content.parts[0].text;
   if(!txt) throw new Error("EMPTY");
-  return JSON.parse(txt);
+  // 返答からJSON部分だけを取り出す（```で囲まれていても読めるように）
+  const m = txt.match(/\{[\s\S]*\}/);
+  if(!m) throw new Error("EMPTY");
+  try{ return JSON.parse(m[0]); }catch(_){ throw new Error("EMPTY"); }
 }
 
 /* ====================== 編集状態 ====================== */
