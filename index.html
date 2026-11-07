@@ -309,14 +309,21 @@ const LS_ITEMS = "musiclog.items.v1";
 const LS_KEY   = "musiclog.geminiKey.v1";
 const LS_LAST_EXPORT   = "musiclog.lastExport.v1";   // 最後にバックアップを書き出した（または読み込んだ）時刻
 const LS_BACKUP_SNOOZE = "musiclog.backupSnooze.v1"; // バックアップの催促を「あとで」にした期限
+const LS_BROKEN = "musiclog.items.v1.broken";       // 読めなかった保存データの退避先
+let loadWarning = "";
 const GEMINI_MODEL = "gemini-2.5-flash";
 const DAY = 86400000;
 const BACKUP_REMIND_DAYS = 14; // 書き出していない曲がこの日数たまったら催促する
 const BACKUP_SNOOZE_DAYS = 7;  // 「あとで」で催促を休む日数
 
 function loadItems(){
-  let arr;
-  try{ arr = JSON.parse(localStorage.getItem(LS_ITEMS)); }catch(e){ arr = null; }
+  let arr, raw = null;
+  try{ raw = localStorage.getItem(LS_ITEMS); arr = JSON.parse(raw); }catch(e){ arr = null; }
+  if(!Array.isArray(arr) && raw){
+    // 保存データがあるのに読めない。このまま曲を足して保存すると元データが消えるので、先に別の場所へ退避する
+    try{ if(localStorage.getItem(LS_BROKEN)===null) localStorage.setItem(LS_BROKEN, raw); }catch(e){}
+    loadWarning = "⚠ 保存データが壊れていて読めませんでした。元のデータは別の場所に退避してあります（消えていません）";
+  }
   return Array.isArray(arr) ? normalizeItems(arr) : [];
 }
 // 保存データ・読み込みファイルの各曲を、表示や削除で不具合が出ない形にそろえる。
@@ -1094,6 +1101,7 @@ window.addEventListener("storage", e=>{
 
 setupCropDrag();
 render();
+if(loadWarning){ toast(loadWarning); loadWarning=""; }
 </script>
 </body>
 </html>
