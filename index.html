@@ -86,7 +86,6 @@
     background:var(--bg2); width:100%; max-width:680px; max-height:92vh; overflow-y:auto;
     border-radius:22px 22px 0 0; border-top:1px solid var(--line);
     padding:18px 16px calc(env(safe-area-inset-bottom) + 24px);
-    -webkit-overflow-scrolling:touch;
   }
   .sheet h2{font-size:17px; margin:2px 0 16px;}
   .grab{width:40px; height:5px; background:var(--line); border-radius:3px; margin:0 auto 14px;}
@@ -112,6 +111,7 @@
   .backupbar span{flex:1; min-width:0;}
   .backupbar .btn{padding:8px 12px; font-size:13px;}
   .backupbar .later{background:none; border:none; color:var(--sub); font-size:18px; line-height:1; cursor:pointer; padding:6px;}
+  .backupbar.warn{background:#2a1a1f; border-color:#5a2330;}
 
   /* 詳細 */
   .detail-cover{position:relative; width:100%; aspect-ratio:1/1; border-radius:18px; background:#000 center/cover no-repeat; margin-bottom:16px; border:1px solid var(--line);}
@@ -184,6 +184,10 @@
     <button class="btn" id="btnBackupNow">書き出す</button>
     <button class="later" id="btnBackupLater" title="あとで" aria-label="あとで">×</button>
   </div>
+  <div class="backupbar warn" id="storageBar" style="display:none">
+    <span id="storageMsg"></span>
+    <button class="btn" id="btnStorageExport">書き出す</button>
+  </div>
   <div class="toolbar" id="toolbar" style="display:none">
     <input id="searchInput" class="search" type="search" placeholder="🔍 曲名・歌手で検索">
     <select id="sortSel" class="sortsel" aria-label="並び替え">
@@ -254,7 +258,7 @@
       <button class="btn danger" id="btnDelete">削除</button>
     </div>
     <div class="row" style="margin-top:10px;">
-      <button class="btn ghost" id="btnCloseDetail" style="flex:1;">閉じる</button>
+      <button class="btn ghost" id="btnCloseDetail">閉じる</button>
     </div>
   </div>
 </div>
@@ -295,7 +299,7 @@
     <p class="hint" id="storageInfo"></p>
     <input type="file" id="fileImport" accept="application/json,.json" style="display:none">
     <div class="row">
-      <button class="btn" id="btnSaveSettings" style="flex:1;">閉じる</button>
+      <button class="btn" id="btnSaveSettings">閉じる</button>
     </div>
   </div>
 </div>
@@ -309,8 +313,9 @@ const LS_ITEMS = "musiclog.items.v1";
 const LS_KEY   = "musiclog.geminiKey.v1";
 const LS_LAST_EXPORT   = "musiclog.lastExport.v1";   // 最後にバックアップを書き出した（または読み込んだ）時刻
 const LS_BACKUP_SNOOZE = "musiclog.backupSnooze.v1"; // バックアップの催促を「あとで」にした期限
-const LS_BROKEN = "musiclog.items.v1.broken";       // 読めなかった保存データの退避先
+const LS_BROKEN = "musiclog.items.v1.broken";       // 読めなかった保存データの退避先（2つ目からは .2 .3 …）
 let loadWarning = "";
+let itemsLocked = false; // 読めない保存データを退避できなかったときは、確認せずに上書きしない
 const GEMINI_MODEL = "gemini-2.5-flash";
 const DAY = 86400000;
 const BACKUP_REMIND_DAYS = 14; // 書き出していない曲がこの日数たまったら催促する
@@ -318,13 +323,30 @@ const BACKUP_SNOOZE_DAYS = 7;  // 「あとで」で催促を休む日数
 
 function loadItems(){
   let arr, raw = null;
+  itemsLocked = false;
   try{ raw = localStorage.getItem(LS_ITEMS); arr = JSON.parse(raw); }catch(e){ arr = null; }
   if(!Array.isArray(arr) && raw){
     // 保存データがあるのに読めない。このまま曲を足して保存すると元データが消えるので、先に別の場所へ退避する
-    try{ if(localStorage.getItem(LS_BROKEN)===null) localStorage.setItem(LS_BROKEN, raw); }catch(e){}
-    loadWarning = "⚠ 保存データが壊れていて読めませんでした。元のデータは別の場所に退避してあります（消えていません）";
+    if(backupBroken(raw)){
+      loadWarning = "⚠ 保存データが壊れていて読めませんでした。元のデータは別の場所に退避してあります（消えていません）";
+    }else{
+      // 退避できなかった（容量不足など）。黙って上書きすると元データが消えるので、保存の前に確認する
+      itemsLocked = true;
+      loadWarning = "⚠ 保存データが壊れていて読めませんでした。容量不足で退避もできなかったため、元のデータは上書きせずに残しています";
+    }
   }
   return Array.isArray(arr) ? normalizeItems(arr) : [];
+}
+// 読めない保存データを退避先へ写す。前に退避した別のデータは消さずに次の場所へ写し、同じデータは二重に写さない。写せたら true
+function backupBroken(raw){
+  try{
+    for(let n=1; ; n++){
+      const k = n===1 ? LS_BROKEN : LS_BROKEN+"."+n;
+      const v = localStorage.getItem(k);
+      if(v===raw) return true;
+      if(v===null){ localStorage.setItem(k, raw); return true; }
+    }
+  }catch(e){ return false; }
 }
 // 保存データ・読み込みファイルの各曲を、表示や削除で不具合が出ない形にそろえる。
 // 曲名やメモの中身は変えず、型の崩れ（数値の曲名・文字列の日付など）と、id の欠け・重複だけを直す。
@@ -346,6 +368,10 @@ function normalizeItems(arr){
   });
 }
 function saveItems(items){
+  if(itemsLocked){
+    if(!confirm("保存データが壊れていて読めず、退避もできていません。保存すると、読めなかった元のデータは消えます。それでも保存しますか？")) return false;
+    itemsLocked = false;
+  }
   try{
     localStorage.setItem(LS_ITEMS, JSON.stringify(items));
     return true;
@@ -443,14 +469,30 @@ function itemLinkUrl(it){
 }
 
 /* ====================== 外部取得 ====================== */
+// 通信の待ち時間の上限（返ってこないと「調べ中…」のまま止まるため）
+const OEMBED_TIMEOUT_MS = 10000; // 動画タイトル
+const ITUNES_TIMEOUT_MS = 8000;  // ジャケット
+const GEMINI_TIMEOUT_MS = 30000; // 背景（Google検索で裏づけを取るので長め）
+// 時間制限つきで fetch し、本文をJSONとして読む。本文を読み終えるまでに ms を過ぎたら打ち切って Error("TIMEOUT") にする。
+// 返り値は { r: レスポンス, json: 本文（JSONでなければ null） }
+async function fetchJson(url, opts, ms){
+  const ctrl = new AbortController();
+  const timer = setTimeout(()=>ctrl.abort(), ms);
+  try{
+    const r = await fetch(url, {...opts, signal:ctrl.signal});
+    let json = null;
+    try{ json = await r.json(); }catch(e){ if(ctrl.signal.aborted) throw e; }
+    return { r, json };
+  }catch(e){
+    throw ctrl.signal.aborted ? new Error("TIMEOUT") : e;
+  }finally{ clearTimeout(timer); }
+}
 // タイトル・チャンネル名を取得。noembedがダウン/遮断されている場合に備え、
 // YouTube公式oEmbedにもフォールバックする（両方失敗時のみ null）。
 async function fetchOEmbedFrom(url){
   try{
-    const r = await fetch(url);
-    if(!r.ok) return null;
-    const j = await r.json();
-    if(j && j.title) return { title:j.title, author:j.author_name||"" };
+    const { r, json:j } = await fetchJson(url, {}, OEMBED_TIMEOUT_MS);
+    if(r.ok && j && j.title) return { title:j.title, author:j.author_name||"" };
   }catch(e){}
   return null;
 }
@@ -461,17 +503,13 @@ async function fetchOEmbed(id){
   return await fetchOEmbedFrom("https://www.youtube.com/oembed?format=json&url=" + encodeURIComponent(watch));
 }
 
-// iTunes 検索。曲名＋歌手から正方形ジャケットを探す。失敗・8秒でタイムアウトしたら null。
+// iTunes 検索。曲名＋歌手から正方形ジャケットを探す。失敗・時間切れなら null。
 async function itunesSearch(term){
-  const ctrl = new AbortController();
-  const timer = setTimeout(()=>ctrl.abort(), 8000);
   try{
     const p = new URLSearchParams({ term, entity:"song", limit:"6", country:"JP" });
-    const r = await fetch("https://itunes.apple.com/search?" + p.toString(), { signal: ctrl.signal });
-    if(!r.ok) return null;
-    return await r.json();
+    const { r, json } = await fetchJson("https://itunes.apple.com/search?" + p.toString(), {}, ITUNES_TIMEOUT_MS);
+    return r.ok ? json : null;
   }catch(e){ return null; }
-  finally{ clearTimeout(timer); }
 }
 // タイトルが曲名と一致・部分一致するものだけを候補にする。無関係な1件目を誤爆させないため results[0] にはフォールバックしない。
 function pickBestTrack(results, song){
@@ -517,14 +555,15 @@ async function askGemini(rawTitle, author){
     tools:[{ google_search:{} }], // 検索で裏づけを取らせる（検索を使うときはJSON形式の指定は併用できない）
     generationConfig:{ temperature:0.2 }
   };
-  const r = await fetch(ep,{ method:"POST", headers:{"Content-Type":"application/json","x-goog-api-key":key}, body:JSON.stringify(body) });
+  const { r, json:j } = await fetchJson(ep, { method:"POST", headers:{"Content-Type":"application/json","x-goog-api-key":key}, body:JSON.stringify(body) }, GEMINI_TIMEOUT_MS);
   if(!r.ok){
-    let detail=""; try{ const e=await r.json(); detail=e.error&&e.error.message||""; }catch(_){}
+    const detail = (j && j.error && j.error.message) || "";
     if(r.status===400 && /API key/i.test(detail)) throw new Error("BAD_KEY");
     throw new Error("GEMINI_"+r.status+(detail?": "+detail:""));
   }
-  const j = await r.json();
-  const txt = j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts && j.candidates[0].content.parts[0] && j.candidates[0].content.parts[0].text;
+  // 返答はいくつかのパートに分かれることがある（Google検索つきのとき等）ので、考え中のメモ以外の文字をつなげて読む
+  const parts = j?.candidates?.[0]?.content?.parts;
+  const txt = Array.isArray(parts) ? parts.filter(p=>p && !p.thought && typeof p.text==="string").map(p=>p.text).join("") : "";
   if(!txt) throw new Error("EMPTY");
   // 返答からJSON部分だけを取り出す（```で囲まれていても読めるように）
   const m = txt.match(/\{[\s\S]*\}/);
@@ -544,12 +583,19 @@ function newDraft(id){
   return { id:null, videoId:id, url:watchUrl(id), songTitle:"", artist:"", background:"",
            cover:{ type:"thumb", value:thumbUrl(id) }, createdAt:null };
 }
-// 編集シートを閉じる（取得中の結果は捨てる）
+// 編集シートを閉じる（取得中の結果は捨て、「調べる」はその取得の終わりを待たずにすぐ押せるように戻す）
 function closeEditSheet(){
   fetchToken++;
+  if(activeFetch){ activeFetch = 0; setFetching(false); }
   closeOv($("ovEdit"));
   editing = null;
   editBase = null;
+}
+// 取得中は「調べる」「もう一度取得」を押せなくする
+function setFetching(on){
+  const btnF=$("btnFetch");
+  btnF.disabled = on; btnF.textContent = on ? "調べ中…" : "調べる";
+  $("btnRetry").disabled = on;
 }
 function coverKey(c){ return c ? c.type+"|"+c.value : ""; }
 function isEditDirty(){
@@ -561,10 +607,14 @@ function requestCloseEdit(){
   if(isEditDirty() && !confirm("保存していない変更があります。破棄して閉じますか？")) return;
   closeEditSheet();
 }
-// 自動取得で欄を埋める（自分で書き換えたものではないので、未保存の変更には数えない）
+// 自動取得で欄を埋める（自分で書き換えたものではないので、未保存の変更には数えない）。
+// ただし自分で書き換えた欄（取得を待つ間に入力した・手直ししてから「もう一度取得」を押した）は上書きせず false を返す（空にした欄は埋める）
 function fillField(id, v){
+  const cur = $(id).value.trim();
+  if(editBase && cur && cur!==editBase[id].trim()) return false;
   $(id).value = v;
   if(editBase) editBase[id] = $(id).value;
+  return true;
 }
 
 async function startFetch(){
@@ -590,9 +640,7 @@ async function runFetch(){
   if(!editing || !editing.videoId){ return; }
   const myToken = ++fetchToken; // このfetch実行中に編集シートが閉じられたり別の曲に切り替わったりしたら結果を捨てる
   activeFetch = myToken;
-  const btnF=$("btnFetch"), btnR=$("btnRetry");
-  btnF.disabled=true; btnF.textContent="調べ中…";
-  btnR.disabled=true;
+  setFetching(true);
   setEditStatus("情報を取得しています…", false, true);
 
   try{
@@ -620,25 +668,27 @@ async function runFetch(){
       try{
         const g = await askGemini(rawTitle, author);
         if(myToken!==fetchToken) return;
-        if(g.songTitle) fillField("fSong", g.songTitle);
-        if(g.artist) fillField("fArtist", g.artist);
-        if(g.background) fillField("fBg", g.background);
-        setEditStatus("取得しました。内容を確認して保存してください。", false);
+        let kept = false; // 自分で書き換えていたので上書きしなかった欄がある
+        if(g.songTitle && !fillField("fSong", g.songTitle)) kept = true;
+        if(g.artist && !fillField("fArtist", g.artist)) kept = true;
+        if(g.background && !fillField("fBg", g.background)) kept = true;
+        let msg = "取得しました。";
+        // 背景は検索で確認できないと空で返ってくる。失敗と見分けがつくように理由を出す
+        if(!g.background) msg += $("fBg").value.trim() ? "背景は新しく確認できた情報がなかったので、元のままです。" : "背景は確認できる情報が見つかりませんでした（空欄のままで保存できます）。";
+        if(kept) msg += "自分で書き換えた欄はそのままにしています。";
+        setEditStatus(msg+"内容を確認して保存してください。", false);
       }catch(err){
         if(myToken!==fetchToken) return;
         if(err.message==="BAD_KEY") setEditStatus("⚠ Geminiキーが無効のようです。設定を確認して「もう一度取得」を押してください。", true);
-        else if(err.message==="NO_KEY") setEditStatus("⚠ Geminiキー未設定です。", true);
+        else if(err.message==="TIMEOUT") setEditStatus("⚠ 時間がかかりすぎたので取得を打ち切りました。「もう一度取得」で再試行できます。", true);
         else setEditStatus("⚠ 取得に失敗しました（"+err.message+"）。「もう一度取得」で再試行できます。", true);
       }
     }
     await tryAutoJacket();
   }finally{
-    // btnFetch は編集シートの外（追加バー）にあるボタンなので、途中でキャンセル/保存されても必ず元に戻す。
+    // 終わったら押せるように戻す（途中で閉じたときは closeEditSheet が先に戻している）。
     // ただし後から別の取得が始まっていたら、そちらが終わるまで押せないままにする（多重実行を防ぐ）
-    if(activeFetch===myToken){
-      btnF.disabled=false; btnF.textContent="調べる";
-      btnR.disabled=false;
-    }
+    if(activeFetch===myToken){ activeFetch = 0; setFetching(false); }
   }
 }
 
@@ -741,6 +791,7 @@ function visibleItems(){
 
 function render(){
   renderBackupBar();
+  renderStorageBar();
   const grid=$("grid"), empty=$("empty"), toolbar=$("toolbar");
   if(items.length===0){ grid.innerHTML=""; empty.style.display="block"; toolbar.style.display="none"; $("count").textContent=""; return; }
   empty.style.display="none";
@@ -778,18 +829,31 @@ function renderLastExport(){
     ? "前回の書き出し: "+localDateStr(last)+"（"+daysAgoText(last)+"）"
     : "まだ一度も書き出していません。端末の故障や機種変更、ホーム画面のアプリ削除で記録が消えるので、ときどき書き出してください。";
 }
-// この端末の保存容量（localStorage）の使用量。上限はブラウザごとに違うが、おおむね文字数で500万字
-const STORAGE_LIMIT_CHARS = 5000000;
+// この端末の保存容量（localStorage）の使用率（%）。上限はブラウザごとに違う。
+// iPhone(Safari)は5MBまでで、日本語を含むデータは1文字2バイトと数えるため約260万字。PCのChromeは約500万字なので、PCでは多めに（早めに）表示される
+const STORAGE_LIMIT_CHARS = 2600000;
+const STORAGE_WARN_PCT = 80; // これ以上で警告する
+function storageUsedPct(){
+  let used=0;
+  for(let i=0;i<localStorage.length;i++){ const k=localStorage.key(i); used += k.length + (localStorage.getItem(k)||"").length; }
+  return Math.min(100, Math.round(used/STORAGE_LIMIT_CHARS*100));
+}
 function renderStorageInfo(){
   const el=$("storageInfo");
-  let used=0;
-  try{ for(let i=0;i<localStorage.length;i++){ const k=localStorage.key(i); used += k.length + (localStorage.getItem(k)||"").length; } }
-  catch(e){ el.textContent=""; return; }
-  const pct = Math.min(100, Math.round(used/STORAGE_LIMIT_CHARS*100));
+  let pct;
+  try{ pct = storageUsedPct(); }catch(e){ el.textContent=""; return; }
   const imgs = items.filter(x=>x.cover && typeof x.cover.value==="string" && x.cover.value.startsWith("data:")).length;
-  el.textContent = "保存容量: 約"+pct+"% 使用中（"+items.length+"曲、うち切り抜き画像"+imgs+"枚）。上限はブラウザごとに異なる目安です。"
-    + (pct>=80 ? "もうすぐいっぱいです。書き出してバックアップし、不要な曲や切り抜き画像を減らしてください。" : "");
-  el.style.color = pct>=80 ? "#ff8497" : "";
+  el.textContent = "保存容量: 約"+pct+"% 使用中（"+items.length+"曲、うち切り抜き画像"+imgs+"枚）。iPhoneの上限を基準にした目安です。"
+    + (pct>=STORAGE_WARN_PCT ? "もうすぐいっぱいです。書き出してバックアップし、不要な曲や切り抜き画像を減らしてください。" : "");
+  el.style.color = pct>=STORAGE_WARN_PCT ? "#ff8497" : "";
+}
+// 保存容量が残りわずかなら一覧の上でも知らせる（いっぱいになると新しい曲を保存できなくなるので、設定を開かなくても気づけるように）
+function renderStorageBar(){
+  let pct = 0;
+  try{ pct = storageUsedPct(); }catch(e){}
+  const show = pct>=STORAGE_WARN_PCT;
+  $("storageBar").style.display = show ? "flex" : "none";
+  if(show) $("storageMsg").textContent = "⚠ 保存容量が約"+pct+"%です。いっぱいになると曲を保存できなくなります。書き出してから、不要な曲や切り抜き画像を減らしてください";
 }
 function markExported(){
   setTime(LS_LAST_EXPORT, Date.now());
@@ -853,6 +917,16 @@ function clampBox(){
   s.x=Math.max(0, Math.min(s.x, s.w-s.side));
   s.y=Math.max(0, Math.min(s.y, s.h-s.side));
 }
+// 切り抜き中に画面が回転する等で画像の表示幅が変わったら、枠も同じ割合で動かす（見えている枠と違う所を切り抜かないように）
+function fitCropToResize(){
+  const s=cropState;
+  if(!s || !$("ovCrop").classList.contains("open")) return;
+  const w=$("cropwrap").clientWidth;
+  if(!w || !s.w || w===s.w) return;
+  const k=w/s.w;
+  s.x*=k; s.y*=k; s.side*=k; s.w=w; s.h=$("cropImg").clientHeight;
+  clampBox(); applyBox();
+}
 function setupCropDrag(){
   const box=$("cropbox"), handle=$("cropHandle");
   let mode=null, start=null, orig=null;
@@ -875,6 +949,7 @@ function setupCropDrag(){
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", up);
   window.addEventListener("pointercancel", up);
+  window.addEventListener("resize", fitCropToResize);
 }
 
 function doCrop(){
@@ -955,7 +1030,8 @@ function importData(file){
 
 /* ====================== イベント結線 ====================== */
 $("btnFetch").addEventListener("click", startFetch);
-$("urlInput").addEventListener("keydown", e=>{ if(e.key==="Enter") startFetch(); });
+// 日本語変換を確定するEnterや、シートを開いている間（取得中を含む。ボタンは押せない）のEnterでは始めない
+$("urlInput").addEventListener("keydown", e=>{ if(e.key==="Enter" && !e.isComposing && e.keyCode!==229 && !document.querySelector(".overlay.open")) startFetch(); });
 
 $("grid").addEventListener("click", e=>{
   const fb=e.target.closest(".favbtn");
@@ -1068,6 +1144,7 @@ $("btnImport").addEventListener("click", ()=> $("fileImport").click());
 $("fileImport").addEventListener("change", e=>{ const f=e.target.files[0]; if(f) importData(f); e.target.value=""; });
 
 $("btnBackupNow").addEventListener("click", exportData);
+$("btnStorageExport").addEventListener("click", exportData);
 $("btnBackupLater").addEventListener("click", ()=>{
   setTime(LS_BACKUP_SNOOZE, Date.now()+BACKUP_SNOOZE_DAYS*DAY);
   renderBackupBar();
