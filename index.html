@@ -316,7 +316,7 @@ const LS_BACKUP_SNOOZE = "musiclog.backupSnooze.v1"; // バックアップの催
 const LS_BROKEN = "musiclog.items.v1.broken";       // 読めなかった保存データの退避先（2つ目からは .2 .3 …）
 let loadWarning = "";
 let itemsLocked = false; // 読めない保存データを退避できなかったときは、確認せずに上書きしない
-const GEMINI_MODEL = "gemini-2.5-flash";
+const GEMINI_MODEL = "gemini-3.5-flash-lite";
 const DAY = 86400000;
 const BACKUP_REMIND_DAYS = 14; // 書き出していない曲がこの日数たまったら催促する
 const BACKUP_SNOOZE_DAYS = 7;  // 「あとで」で催促を休む日数
@@ -472,7 +472,7 @@ function itemLinkUrl(it){
 // 通信の待ち時間の上限（返ってこないと「調べ中…」のまま止まるため）
 const OEMBED_TIMEOUT_MS = 10000; // 動画タイトル
 const ITUNES_TIMEOUT_MS = 8000;  // ジャケット
-const GEMINI_TIMEOUT_MS = 30000; // 背景（Google検索で裏づけを取るので長め）
+const GEMINI_TIMEOUT_MS = 30000; // 背景取得
 // 時間制限つきで fetch し、本文をJSONとして読む。本文を読み終えるまでに ms を過ぎたら打ち切って Error("TIMEOUT") にする。
 // 返り値は { r: レスポンス, json: 本文（JSONでなければ null） }
 async function fetchJson(url, opts, ms){
@@ -544,16 +544,24 @@ async function askGemini(rawTitle, author){
 
 ここから、実際の「曲名」と「アーティスト名」を特定してください（"Official Video"や"(Lyrics)"などの余計な語は曲名から除く。チャンネルが「○○ - Topic」ならその○○がアーティスト）。
 さらに、その曲の背景・成り立ちを日本語で200字程度で書いてください。
-- Google検索で確認できた事実だけを書く（発表年、収録アルバム、タイアップ、制作の経緯など）。
-- 確認できなかったことは書かない。推測や「〜と思われる」で埋めない。何も確認できなければ background は空文字にする。
+- 確実に知っている事実だけを書く（発表年、収録アルバム、タイアップ、制作の経緯など）。
+- 確実でないことは書かない。推測や「〜と思われる」で埋めない。確実に分かることがなければ background は空文字にする。
 - 曲の印象や歌詞の解釈などの感想は書かない。歌詞も書かない。
-- 同じ歌手の別の曲の情報を混ぜない（この曲そのものの情報だけ）。
-次のJSONだけを返してください（前後に説明文や\`\`\`は付けない）:
-{"songTitle":"曲名","artist":"アーティスト名","background":"背景"}`;
+- 同じ歌手の別の曲の情報を混ぜない（この曲そのものの情報だけ）。`;
   const body = {
     contents:[{ parts:[{ text:prompt }] }],
-    tools:[{ google_search:{} }], // 検索で裏づけを取らせる（検索を使うときはJSON形式の指定は併用できない）
-    generationConfig:{ temperature:0.2 }
+    generationConfig:{
+      responseMimeType:"application/json",
+      responseSchema:{
+        type:"OBJECT",
+        properties:{
+          songTitle:{type:"STRING"},
+          artist:{type:"STRING"},
+          background:{type:"STRING"}
+        },
+        required:["songTitle","artist","background"]
+      }
+    }
   };
   const { r, json:j } = await fetchJson(ep, { method:"POST", headers:{"Content-Type":"application/json","x-goog-api-key":key}, body:JSON.stringify(body) }, GEMINI_TIMEOUT_MS);
   if(!r.ok){
